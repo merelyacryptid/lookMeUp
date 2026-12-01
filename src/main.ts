@@ -699,17 +699,27 @@ onboardPresetChips.forEach((chip) => {
 
 btnOnboardFinish.addEventListener("click", async () => {
   const chosen = onboardHotkeyInput.value.trim().toLowerCase() || "ctrl+alt+d";
-  onboardHotkeyStatus.textContent = "Registering shortcut...";
+  onboardHotkeyStatus.textContent = "Saving hotkey...";
   onboardHotkeyStatus.className = "status-msg";
   try {
+    const prevKey = await invoke<string>("get_current_hotkey").catch(() => "ctrl+alt+d");
     const saved = await invoke<string>("set_current_hotkey", { newHotkey: chosen });
     activeHotkeyDisplay.textContent = saved.toUpperCase();
     hintHotkey.textContent = saved.toUpperCase();
     footerHotkeyPill.textContent = saved.toUpperCase();
     customHotkeyInput.value = saved;
-    await finishOnboarding();
+
+    onboardHotkeyStatus.textContent =
+      chosen === prevKey
+        ? `Your hotkey (${saved.toUpperCase()}) is already saved!`
+        : `Hotkey saved as ${saved.toUpperCase()}!`;
+    onboardHotkeyStatus.className = "status-msg success";
+
+    setTimeout(() => {
+      finishOnboarding();
+    }, 550);
   } catch (err) {
-    onboardHotkeyStatus.textContent = `Could not register shortcut: ${err}`;
+    onboardHotkeyStatus.textContent = String(err);
     onboardHotkeyStatus.className = "status-msg error";
   }
 });

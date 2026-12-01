@@ -471,18 +471,37 @@ fn set_current_hotkey(app: tauri::AppHandle, new_hotkey: String) -> Result<Strin
         .map_err(|e| format!("Invalid shortcut: {:?}", e))?;
 
     let old_key = get_saved_hotkey();
+
+    // If the requested shortcut is already registered by this instance, just confirm & save
+    if clean == old_key && app.global_shortcut().is_registered(new_shortcut) {
+        save_hotkey(&clean)?;
+        return Ok(clean);
+    }
+
     if let Ok(old_shortcut) = old_key.parse::<Shortcut>() {
         let _ = app.global_shortcut().unregister(old_shortcut);
     }
 
     let app_handle = app.clone();
-    app.global_shortcut()
-        .on_shortcut(new_shortcut, move |_app, _shortcut, event| {
-            if event.state() == ShortcutState::Pressed {
-                handle_hotkey_trigger(&app_handle);
+    if let Err(e) = app.global_shortcut().on_shortcut(new_shortcut, move |_app, _shortcut, event| {
+        if event.state() == ShortcutState::Pressed {
+            handle_hotkey_trigger(&app_handle);
+        }
+    }) {
+        let err_str = format!("{:?}", e);
+        if err_str.contains("already registered") {
+            if clean == old_key {
+                // Default/existing hotkey is already active in another instance or OS hook
+                save_hotkey(&clean)?;
+                return Ok(clean);
             }
-        })
-        .map_err(|e| format!("Failed to register shortcut '{}': {:?}", clean, e))?;
+            return Err(format!(
+                "Shortcut '{}' is already in use by another app. Please choose another.",
+                clean.to_uppercase()
+            ));
+        }
+        return Err(format!("Could not register shortcut '{}'.", clean.to_uppercase()));
+    }
 
     save_hotkey(&clean)?;
     Ok(clean)
