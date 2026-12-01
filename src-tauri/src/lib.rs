@@ -638,8 +638,13 @@ fn position_popup_near_cursor(app: &tauri::AppHandle, window: &tauri::WebviewWin
 }
 
 fn handle_hotkey_trigger(app: &tauri::AppHandle) {
+    // Save user's existing clipboard text before auto-copy
+    let previous_clipboard = app.clipboard().read_text().ok();
+
     #[cfg(target_os = "windows")]
-    let _copied = simulate_ctrl_c();
+    let copied = simulate_ctrl_c();
+    #[cfg(not(target_os = "windows"))]
+    let copied = false;
 
     if let Some(window) = app.get_webview_window("main") {
         // Position window near cursor, clamped within active monitor bounds
@@ -651,6 +656,13 @@ fn handle_hotkey_trigger(app: &tauri::AppHandle) {
         } else {
             String::new()
         };
+
+        // Restore previous clipboard text if auto-copy overwrote it
+        if copied {
+            if let Some(prev) = previous_clipboard {
+                let _ = app.clipboard().write_text(prev);
+            }
+        }
 
         // Extract first clean word
         let clean_word = captured
