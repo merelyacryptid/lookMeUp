@@ -14,6 +14,11 @@ LookMeUp runs silently in the background as an operating-system-wide companion. 
 
 LookMeUp automatically captures the word, queries its offline B-tree SQLite dictionary, and displays a floating definition card right at your cursor in under a millisecond with zero network requests and zero distractions.
 
+When in-built dictionaries fail due to network or any other reason, lookMeUp is a perfect fast fallback.
+
+https://github.com/user-attachments/assets/72ff94bd-ef2f-4722-bb46-66ed21e90127
+
+
 ### Key Highlights
 * **Universal Desktop Companion:** Works across every application on your machine without requiring plugins or browser extensions.
 * **Automatic Word Capture:** Select any text and press your hotkey. LookMeUp automatically copies the highlighted text and resolves the definition without needing manual `Ctrl+C`.
