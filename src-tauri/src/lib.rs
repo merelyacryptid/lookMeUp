@@ -533,18 +533,31 @@ fn speak_word(word: String) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:LOOKMEUP_SPEAK_WORD);",
-            ])
-            .env("LOOKMEUP_SPEAK_WORD", &clean)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+        use windows::core::PCWSTR;
+        use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_DEFAULT};
+        use windows::Win32::System::Com::{
+            CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        };
+
+        struct ComGuard;
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            if hr.is_err() {
+                return;
+            }
+            let _com_guard = ComGuard;
+
+            if let Ok(voice) = CoCreateInstance::<_, ISpVoice>(&SpVoice, None, CLSCTX_ALL) {
+                let wide: Vec<u16> = clean.encode_utf16().chain(std::iter::once(0)).collect();
+                let _ = voice.Speak(PCWSTR(wide.as_ptr()), SPF_DEFAULT.0 as u32, None);
+            }
+        }
     });
 
     Ok(())
