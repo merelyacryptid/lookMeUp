@@ -568,10 +568,237 @@ fn hide_window(window: tauri::WebviewWindow) {
     let _ = window.hide();
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DictDownloadProgress {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: u64,
+    pub percent: u32,
+    pub message: String,
+}
+
+#[tauri::command]
+fn check_dictionary_ready() -> bool {
+    get_dictionary_db_path().exists()
+}
+
+#[tauri::command]
+fn download_dictionary(app: tauri::AppHandle) -> Result<(), String> {
+    let dest_path = get_dictionary_db_path();
+    if dest_path.exists() {
+        let _ = app.emit(
+            "dict-download-progress",
+            DictDownloadProgress {
+                stage: "done".to_string(),
+                downloaded: 0,
+                total: 0,
+                percent: 100,
+                message: "Offline dictionary ready.".to_string(),
+            },
+        );
+        return Ok(());
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    std::thread::spawn(move || {
+        let emit_progress = |stage: &str, downloaded: u64, total: u64, percent: u32, msg: &str| {
+            let _ = app.emit(
+                "dict-download-progress",
+                DictDownloadProgress {
+                    stage: stage.to_string(),
+                    downloaded,
+                    total,
+                    percent,
+                    message: msg.to_string(),
+                },
+            );
+        };
+
+        let url = "https://github.com/merelyacryptid/lookMeUp/releases/latest/download/dictionary.db.gz";
+        let gz_tmp = dest_path.with_extension("db.gz.tmp");
+        let db_tmp = dest_path.with_extension("db.tmp");
+
+        let download_res: Result<(), String> = (|| {
+            #[cfg(target_os = "windows")]
+            {
+                use std::io::Write;
+                use windows::core::PCWSTR;
+                use windows::Win32::Networking::WinInet::{
+                    HTTP_QUERY_CONTENT_LENGTH, HttpQueryInfoW, INTERNET_FLAG_RELOAD,
+                    INTERNET_FLAG_SECURE, INTERNET_OPEN_TYPE_PRECONFIG, InternetCloseHandle,
+                    InternetOpenUrlW, InternetOpenW, InternetReadFile,
+                };
+
+                struct InetHandle(*mut std::ffi::c_void);
+                impl Drop for InetHandle {
+                    fn drop(&mut self) {
+                        if !self.0.is_null() {
+                            unsafe {
+                                let _ = InternetCloseHandle(self.0);
+                            }
+                        }
+                    }
+                }
+
+                let agent: Vec<u16> = "LookMeUp/0.1.0\0".encode_utf16().collect();
+                let url_w: Vec<u16> = format!("{}\0", url).encode_utf16().collect();
+
+                let h_inet = unsafe {
+                    InternetOpenW(
+                        PCWSTR(agent.as_ptr()),
+                        INTERNET_OPEN_TYPE_PRECONFIG.0,
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        0,
+                    )
+                };
+                if h_inet.is_null() {
+                    return Err("Failed to initialize Windows network session.".to_string());
+                }
+                let _inet_guard = InetHandle(h_inet);
+
+                let h_url = unsafe {
+                    InternetOpenUrlW(
+                        h_inet,
+                        PCWSTR(url_w.as_ptr()),
+                        None,
+                        INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE,
+                        Some(0),
+                    )
+                };
+                if h_url.is_null() {
+                    return Err("Could not reach GitHub Release. Check your internet connection.".to_string());
+                }
+                let _url_guard = InetHandle(h_url);
+
+                // Query Content-Length header if available
+                let mut len_buf: [u16; 32] = [0; 32];
+                let mut len_bytes = (len_buf.len() * 2) as u32;
+                let total_bytes: u64 = unsafe {
+                    if HttpQueryInfoW(
+                        h_url,
+                        HTTP_QUERY_CONTENT_LENGTH,
+                        Some(len_buf.as_mut_ptr() as *mut std::ffi::c_void),
+                        &mut len_bytes,
+                        None,
+                    )
+                    .is_ok()
+                    {
+                        let chars = (len_bytes as usize) / 2;
+                        String::from_utf16_lossy(&len_buf[..chars])
+                            .trim()
+                            .trim_end_matches('\0')
+                            .parse::<u64>()
+                            .unwrap_or(20_540_000)
+                    } else {
+                        20_540_000
+                    }
+                };
+
+                let mut out_file = std::fs::File::create(&gz_tmp)
+                    .map_err(|e| format!("Failed to create temp file: {}", e))?;
+
+                let mut buf = vec![0u8; 65536];
+                let mut downloaded: u64 = 0;
+                let mut last_pct: u32 = 999;
+
+                emit_progress("downloading", 0, total_bytes, 0, "Connecting to GitHub Release...");
+
+                loop {
+                    let mut bytes_read: u32 = 0;
+                    let ok = unsafe {
+                        InternetReadFile(
+                            h_url,
+                            buf.as_mut_ptr() as *mut std::ffi::c_void,
+                            buf.len() as u32,
+                            &mut bytes_read,
+                        )
+                    };
+                    if ok.is_err() {
+                        return Err("Download interrupted. Please retry.".to_string());
+                    }
+                    if bytes_read == 0 {
+                        break;
+                    }
+                    out_file
+                        .write_all(&buf[..bytes_read as usize])
+                        .map_err(|e| format!("Disk write error: {}", e))?;
+                    downloaded += bytes_read as u64;
+
+                    let pct = if total_bytes > 0 {
+                        ((downloaded * 100) / total_bytes).min(99) as u32
+                    } else {
+                        0
+                    };
+                    if pct != last_pct {
+                        last_pct = pct;
+                        let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
+                        let tot_mb = total_bytes as f64 / (1024.0 * 1024.0);
+                        emit_progress(
+                            "downloading",
+                            downloaded,
+                            total_bytes,
+                            pct,
+                            &format!("Downloading offline dictionary ({:.1} / {:.1} MB)...", dl_mb, tot_mb),
+                        );
+                    }
+                }
+
+                if downloaded < 1_000_000 {
+                    let _ = std::fs::remove_file(&gz_tmp);
+                    return Err("Release asset not found yet (dictionary.db.gz).".to_string());
+                }
+
+                emit_progress("extracting", downloaded, total_bytes, 99, "Unpacking 224,954 words...");
+
+                let gz_file = std::fs::File::open(&gz_tmp)
+                    .map_err(|e| format!("Failed to read downloaded archive: {}", e))?;
+                let mut decoder = flate2::read::GzDecoder::new(gz_file);
+                let mut db_out = std::fs::File::create(&db_tmp)
+                    .map_err(|e| format!("Failed to create dictionary.db: {}", e))?;
+                std::io::copy(&mut decoder, &mut db_out)
+                    .map_err(|e| format!("Decompression failed: {}", e))?;
+                drop(db_out);
+                drop(decoder);
+                let _ = std::fs::remove_file(&gz_tmp);
+
+                if dest_path.exists() {
+                    let _ = std::fs::remove_file(&dest_path);
+                }
+                std::fs::rename(&db_tmp, &dest_path)
+                    .map_err(|e| format!("Failed to finalize dictionary.db: {}", e))?;
+
+                Ok(())
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                Err("Automatic download is only supported on Windows.".to_string())
+            }
+        })();
+
+        match download_res {
+            Ok(()) => {
+                emit_progress("done", 100, 100, 100, "224,954 words ready offline.");
+            }
+            Err(err) => {
+                let _ = std::fs::remove_file(&gz_tmp);
+                let _ = std::fs::remove_file(&db_tmp);
+                emit_progress("error", 0, 0, 0, &err);
+            }
+        }
+    });
+
+    Ok(())
+}
+
 #[tauri::command]
 fn check_first_run(window: tauri::WebviewWindow) -> bool {
     let first = IS_FIRST_RUN.swap(false, std::sync::atomic::Ordering::SeqCst);
-    if first {
+    let dict_missing = !get_dictionary_db_path().exists();
+    if first || dict_missing {
         let _ = window.set_size(Size::Logical(LogicalSize {
             width: 720.0,
             height: 520.0,
@@ -580,7 +807,7 @@ fn check_first_run(window: tauri::WebviewWindow) -> bool {
         let _ = window.show();
         let _ = window.set_focus();
     }
-    first
+    first || dict_missing
 }
 
 fn position_popup_near_cursor(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
@@ -706,34 +933,39 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             // 0. Resolve production / dev database paths
-            let dict_path = app
+            let data_dir = app
                 .path()
-                .resource_dir()
-                .ok()
-                .and_then(|dir| {
+                .app_data_dir()
+                .unwrap_or_else(|_| std::path::PathBuf::from("."));
+            if !cfg!(debug_assertions) {
+                let _ = std::fs::create_dir_all(&data_dir);
+            }
+
+            let dict_path = if cfg!(debug_assertions) {
+                std::path::PathBuf::from("../dictionary.db")
+            } else {
+                let appdata_dict = data_dir.join("dictionary.db");
+                if appdata_dict.exists() {
+                    appdata_dict
+                } else if let Some(bundled) = app.path().resource_dir().ok().and_then(|dir| {
                     let direct = dir.join("dictionary.db");
                     if direct.exists() {
                         Some(direct)
                     } else {
                         let up = dir.join("_up_").join("dictionary.db");
-                        if up.exists() {
-                            Some(up)
-                        } else {
-                            None
-                        }
+                        if up.exists() { Some(up) } else { None }
                     }
-                })
-                .unwrap_or_else(|| std::path::PathBuf::from("../dictionary.db"));
+                }) {
+                    bundled
+                } else {
+                    appdata_dict
+                }
+            };
             let _ = DICTIONARY_DB_PATH.set(dict_path);
 
             let user_db_path = if cfg!(debug_assertions) {
                 std::path::PathBuf::from("../user_data.db")
             } else {
-                let data_dir = app
-                    .path()
-                    .app_data_dir()
-                    .unwrap_or_else(|_| std::path::PathBuf::from("."));
-                let _ = std::fs::create_dir_all(&data_dir);
                 data_dir.join("user_data.db")
             };
             if !user_db_path.exists() {
@@ -834,7 +1066,9 @@ pub fn run() {
             resize_window,
             speak_word,
             export_word_bank,
-            check_first_run
+            check_first_run,
+            check_dictionary_ready,
+            download_dictionary
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

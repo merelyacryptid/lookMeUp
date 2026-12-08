@@ -27,4 +27,5 @@ dist-ssr
 user_data.db
 scripts/*.jsonl.gz
 scripts/en_US.txt
+release-assets/
 *.db.tmp

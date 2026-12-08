@@ -100,6 +100,18 @@ const statIpaVal = document.querySelector<HTMLElement>("#stat-ipa-val")!;
 const onboardHotkeyInput = document.querySelector<HTMLInputElement>("#onboard-hotkey-input")!;
 const onboardPresetChips = document.querySelectorAll<HTMLButtonElement>(".onboard-preset-chip");
 const onboardHotkeyStatus = document.querySelector<HTMLElement>("#onboard-hotkey-status")!;
+const dictDownloadBox = document.querySelector<HTMLElement>("#dict-download-box")!;
+const dictDownloadStatus = document.querySelector<HTMLElement>("#dict-download-status")!;
+const dictProgressFill = document.querySelector<HTMLElement>("#dict-progress-fill")!;
+const btnRetryDownload = document.querySelector<HTMLButtonElement>("#btn-retry-download")!;
+
+interface DictDownloadProgress {
+  stage: string;
+  downloaded: number;
+  total: number;
+  percent: number;
+  message: string;
+}
 
 // ----------------------------------------------------
 // 1. Definition Display
@@ -636,6 +648,56 @@ function playTypewriterGreeting() {
   typewriterTimer = window.setTimeout(tick, 180);
 }
 
+async function ensureDictionaryReady() {
+  const ready = await invoke<boolean>("check_dictionary_ready").catch(() => true);
+  if (ready) {
+    dictDownloadBox.classList.add("hidden");
+    btnOnboardNext1.disabled = false;
+    btnOnboardNext1.innerHTML = "Get Started &rarr;";
+    return;
+  }
+
+  dictDownloadBox.classList.remove("hidden");
+  btnRetryDownload.classList.add("hidden");
+  btnOnboardNext1.disabled = true;
+  btnOnboardNext1.textContent = "Downloading Dictionary...";
+  dictDownloadStatus.className = "dict-download-status";
+  dictDownloadStatus.textContent = "Starting one-time offline dictionary download...";
+  dictProgressFill.style.transform = "scaleX(0.02)";
+
+  await invoke("download_dictionary").catch((err) => {
+    dictDownloadStatus.className = "dict-download-status error";
+    dictDownloadStatus.textContent = String(err);
+    btnRetryDownload.classList.remove("hidden");
+  });
+}
+
+listen<DictDownloadProgress>("dict-download-progress", (event) => {
+  const p = event.payload;
+  dictDownloadBox.classList.remove("hidden");
+  dictDownloadStatus.textContent = p.message;
+
+  if (p.stage === "error") {
+    dictDownloadStatus.className = "dict-download-status error";
+    btnRetryDownload.classList.remove("hidden");
+    btnOnboardNext1.disabled = true;
+  } else if (p.stage === "done") {
+    dictDownloadStatus.className = "dict-download-status";
+    dictProgressFill.style.transform = "scaleX(1)";
+    btnRetryDownload.classList.add("hidden");
+    btnOnboardNext1.disabled = false;
+    btnOnboardNext1.innerHTML = "Get Started &rarr;";
+  } else {
+    dictDownloadStatus.className = "dict-download-status";
+    const scale = Math.max(0.03, Math.min(1, p.percent / 100));
+    dictProgressFill.style.transform = `scaleX(${scale})`;
+  }
+});
+
+btnRetryDownload.addEventListener("click", () => {
+  ensureDictionaryReady();
+});
+
 async function openOnboarding() {
   isExpanded = true; // Keep window open on blur during onboarding
   popupView.classList.add("hidden");
@@ -649,6 +711,7 @@ async function openOnboarding() {
 
   setOnboardingStep(0);
   playTypewriterGreeting();
+  ensureDictionaryReady();
 }
 
 async function finishOnboarding() {
